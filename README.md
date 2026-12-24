@@ -22,6 +22,8 @@ Folders become lobes. Notes become glowing neurons. Wikilinks become synapses. Z
 ## ✨ Why it's cool
 
 - **Zero-Config Auto-Lobes**: install it and go. Your notes are grouped into brain lobes automatically, by top-level folder (default), frontmatter `type`, or primary tag. With more than 24 groups, the smallest merge into "Other".
+- **Anatomical Brain-Lobe Mapping**: besides your folder lobes, every note is mapped to a real brain region (Frontal, Parietal, Temporal, Occipital, Cerebellum or Hippocampus) from its folder, `type`, tags and title (for example `Projects` is frontal, `Systems` parietal, `Templates` cerebellum, `Inbox` the deep hippocampus). Notes fill the volume of both hemispheres, from deep interior to the cortex surface, at deterministic positions.
+- **Hover-to-Illuminate Lobes**: move over the brain, a node or a lobe pill and the matching anatomical region glows softly while the rest dims, with a small caption naming it, like an interactive 3D brain atlas.
 - **Real-Time Vault Sync**: create, edit, rename or delete a note and the brain re-indexes itself after a short debounce, with a scan-sweep animation. You can also sync on demand.
 - **3D Particle Brain**: a canvas-rendered particle brain with inertia drag-rotation, zoom, gentle idle orbit, and links that light up around the node you focus. Built to handle a handful of notes up to 1000+.
 - **Instant Open-in-Obsidian**: focus a node, hit **OPEN NOTE** (or double-click it) and the real note opens in a new tab, a split, or the current leaf, your choice.

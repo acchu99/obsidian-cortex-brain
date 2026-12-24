@@ -19,7 +19,7 @@ Home for the Cortex Brain Obsidian plugin (`cortex-brain`). Read this first.
 | `src/main.ts` | Plugin entry: view, ribbon icon, command, settings. |
 | `src/view.ts` | `ItemView` with the frozen layout (top bar, collapsible right rail), live auto-sync. |
 | `src/brain-renderer.ts` | Canvas 3D particle brain, input, labels, theme tween, sync sweep. |
-| `src/brain-geometry.ts` | Brain silhouette, surface height, seeded RNG shared by renderer and indexer. |
+| `src/brain-geometry.ts` | Brain silhouette, volume depth, anatomical regions (`regionAt`, classifier), volumetric placement, seeded RNG. |
 | `src/vault-indexer.ts` | Reads the vault (`app.vault`, `app.metadataCache`), builds notes, links, lobes and 3D positions. |
 | `src/themes.ts` | The 5 themes and the lobe color palette. |
 | `src/settings.ts`, `src/types.ts` | Settings tab and shared types. |
