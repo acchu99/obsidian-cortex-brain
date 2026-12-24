@@ -1,6 +1,6 @@
 import { ItemView, TFile, WorkspaceLeaf } from 'obsidian';
 import type CortexBrainPlugin from './main';
-import { BrainNote, LobeInfo, ThemeId, VaultIndex } from './types';
+import { BrainNote, LobeInfo, REGION_LABELS, ThemeId, VaultIndex } from './types';
 import { BrainRenderer } from './brain-renderer';
 import { THEMES, THEME_ORDER } from './themes';
 import { VaultIndexer } from './vault-indexer';
@@ -239,12 +239,15 @@ export class CortexBrainView extends ItemView {
 
 	private renderLobes(): void {
 		const r = this.renderer; if (!r) return;
+		r.setHoverLobe(null); // the hovered pill is about to be replaced
 		this.elPills.empty();
 		const mk = (key: string | null, label: string, color: string, count?: number) => {
 			const b = this.elPills.createEl('button', { cls: 'cb-pill' + (this.lobeFilter === key ? ' on' : ''), attr: { type: 'button' } });
 			const dot = b.createEl('i'); dot.style.background = color; dot.style.color = color;
 			b.appendText(label);
 			if (count !== undefined) b.setAttribute('title', `${label}: ${count} notes`);
+			b.addEventListener('pointerenter', () => r.setHoverLobe(key));
+			b.addEventListener('pointerleave', () => r.setHoverLobe(null));
 			b.addEventListener('click', () => { this.lobeFilter = key; this.applyFilter(); this.renderLobes(); });
 		};
 		mk(null, 'All', 'var(--cy2)');
@@ -271,7 +274,7 @@ export class CortexBrainView extends ItemView {
 		const nb = r.neighbors(n);
 		const col = r.lobeColor(n.lobeIndex);
 		this.elBadge.style.color = col;
-		this.elBadge.querySelector('span')?.setText(n.lobe);
+		this.elBadge.querySelector('span')?.setText(`${n.lobe.length > 22 ? n.lobe.slice(0, 21) + '\u2026' : n.lobe} \u00B7 ${REGION_LABELS[n.region]}`);
 		this.elTitle.setText(n.title);
 		this.elSum.setText(n.summary || 'No summary yet.');
 		this.elSum.setAttribute('title', n.summary);

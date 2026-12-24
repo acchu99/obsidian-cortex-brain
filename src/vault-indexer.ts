@@ -1,6 +1,6 @@
 import { App, CachedMetadata, TFile, getAllTags } from 'obsidian';
-import { BrainNote, BrainSynapse, CortexSettings, LobeInfo, VaultIndex } from './types';
-import { CB, REGIONS, cerebellumZ, cerebrumZ, clamp, distPoly, hashString, inPoly, OUT, rng, Region } from './brain-geometry';
+import { ANATOMICAL_REGIONS, AnatomicalRegion, BrainNote, BrainSynapse, CortexSettings, LobeInfo, VaultIndex } from './types';
+import { classifyAnatomicalRegion, placeRegionNotes } from './brain-geometry';
 
 const MAX_LOBES = 24;
 const SUMMARY_LEN = 160;
@@ -10,6 +10,8 @@ interface SummaryEntry { mtime: number; text: string }
 /** Generic live vault reader. Holds a small summary cache keyed by file mtime. */
 export class VaultIndexer {
 	private summaries = new Map<string, SummaryEntry>();
+	/** Per-region placement cache: relaxation only re-runs when a region's set of note paths changes. */
+	private placements = new Map<AnatomicalRegion, { key: string; pos: Array<[number, number, number]> }>();
 
 	constructor(private app: App) {}
 
@@ -31,7 +33,7 @@ export class VaultIndexer {
 		for (const k of this.summaries.keys()) if (!live.has(k)) this.summaries.delete(k);
 
 		const { lobes, assign } = groupLobes(raw, settings);
-		const notes = placeNotes(raw, assign, lobes);
+		const notes = placeNotes(raw, assign, lobes, this.placements);
 
 		const index = new Map(notes.map(n => [n.path, n]));
 		const seen = new Set<string>();
@@ -174,73 +176,36 @@ function groupLobes(raw: RawNote[], settings: CortexSettings): { lobes: LobeInfo
 
 /* ---------------- placement ---------------- */
 
-const CELL = .05;
-
-/** Place every note inside its lobe's anatomical region with best-candidate sampling (spreads without clumping). */
-function placeNotes(raw: RawNote[], assign: number[], lobes: LobeInfo[]): BrainNote[] {
-	const grid = new Map<number, number[][]>();
-	const ck = (cx: number, cy: number) => (cx + 512) * 1024 + (cy + 512);
-	const nearest = (x: number, y: number): number => {
-		const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
-		let best = 1e9;
-		for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) {
-			const cell = grid.get(ck(cx + dx, cy + dy));
-			if (!cell) continue;
-			for (const p of cell) { const d = Math.hypot(p[0] - x, p[1] - y); if (d < best) best = d; }
-		}
-		return best === 1e9 ? .2 : best;
-	};
-	const insert = (x: number, y: number) => {
-		const k = ck(Math.floor(x / CELL), Math.floor(y / CELL));
-		const cell = grid.get(k);
-		if (cell) cell.push([x, y]); else grid.set(k, [[x, y]]);
-	};
-	const valid = (x: number, y: number, reg: Region): boolean => {
-		if (reg.cerebellum) {
-			const u = (x - CB.cx) / CB.a, v = (y - CB.cy) / CB.b;
-			return u * u + v * v < .78;
-		}
-		return inPoly(x, y, OUT) && distPoly(x, y, OUT, true) > .05;
-	};
-
+/**
+ * Classify every note into an anatomical region, then place each region's notes volumetrically (both hemispheres, deep to surface).
+ * Placement is deterministic and seeded by file path; it does not depend on how notes are grouped into lobes.
+ */
+function placeNotes(raw: RawNote[], assign: number[], lobes: LobeInfo[], cache: Map<AnatomicalRegion, { key: string; pos: Array<[number, number, number]> }>): BrainNote[] {
 	const out: BrainNote[] = new Array(raw.length);
-	const byLobe: number[][] = lobes.map(() => []);
-	assign.forEach((l, i) => byLobe[l].push(i));
-	for (const lobe of lobes) {
-		const reg = REGIONS[lobe.index % REGIONS.length];
-		const members = byLobe[lobe.index];
-		// regions grow with the lobe so large lobes spread rather than pack
-		const scale = reg.cerebellum ? 1 : clamp(Math.sqrt(members.length / 28), 1, 3.6);
-		for (const i of members) {
-			const n = raw[i], r = rng(hashString(n.file.path));
-			let bx = reg.cx, by = reg.cy, bs = -1;
-			for (let c = 0, tries = 0; c < 10 && tries < 80; tries++) {
-				const a = r() * Math.PI * 2, rad = Math.sqrt(r());
-				const x = reg.cx + Math.cos(a) * rad * reg.rx * scale, y = reg.cy + Math.sin(a) * rad * reg.ry * scale;
-				if (!valid(x, y, reg)) continue;
-				c++;
-				const s = nearest(x, y);
-				if (s > bs) { bs = s; bx = x; by = y; }
-			}
-			if (bs < 0 && !valid(bx, by, reg)) { // region fully outside the silhouette: fall back to the brain centre
-				bx = (r() - .5) * 1.2; by = (r() - .5) * .6 + .1;
-				if (!inPoly(bx, by, OUT)) { bx = 0; by = .2; }
-			}
-			insert(bx, by);
+	const regionOf = raw.map((n, i) => classifyAnatomicalRegion(lobes[assign[i]].name, n.file.basename, n.tags, n.type));
+	for (const region of ANATOMICAL_REGIONS) {
+		const idx: number[] = [];
+		regionOf.forEach((r, i) => { if (r === region) idx.push(i); });
+		const paths = idx.map(i => raw[i].file.path), key = paths.join('\n');
+		let hit = cache.get(region);
+		if (!hit || hit.key !== key) { hit = { key, pos: placeRegionNotes(region, paths) }; cache.set(region, hit); }
+		const pos = hit.pos;
+		idx.forEach((i, k) => {
+			const n = raw[i], lobe = lobes[assign[i]];
 			out[i] = {
 				id: i,
 				path: n.file.path,
 				title: n.title,
-				lobe: lobes[lobe.index].name,
+				lobe: lobe.name,
 				lobeIndex: lobe.index,
-				x: bx, y: by,
-				z: reg.cerebellum ? cerebellumZ(bx, by) : cerebrumZ(bx, by),
+				region,
+				x: pos[k][0], y: pos[k][1], z: pos[k][2],
 				updated: n.updated,
 				tags: n.tags,
 				type: n.type,
 				summary: n.summary,
 			};
-		}
+		});
 	}
 	return out;
 }

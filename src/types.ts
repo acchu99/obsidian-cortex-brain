@@ -16,6 +16,18 @@ export const DEFAULT_SETTINGS: CortexSettings = {
 	openBehavior: 'tab',
 };
 
+/** The six anatomical 3D regions a note can live in (a layer separate from the user's lobe/folder groups). */
+export type AnatomicalRegion = 'frontal' | 'parietal' | 'temporal' | 'occipital' | 'cerebellum' | 'hippocampus';
+export const ANATOMICAL_REGIONS: AnatomicalRegion[] = ['frontal', 'parietal', 'temporal', 'occipital', 'cerebellum', 'hippocampus'];
+export const REGION_LABELS: Record<AnatomicalRegion, string> = {
+	frontal: 'Frontal Lobe',
+	parietal: 'Parietal Lobe',
+	temporal: 'Temporal Lobe',
+	occipital: 'Occipital Lobe',
+	cerebellum: 'Cerebellum',
+	hippocampus: 'Hippocampus',
+};
+
 /** One markdown note, positioned on the brain. */
 export interface BrainNote {
 	id: number;
@@ -23,8 +35,10 @@ export interface BrainNote {
 	title: string;
 	/** Lobe display name. */
 	lobe: string;
-	/** Index into the lobe list (drives color and region). */
+	/** Index into the lobe list (drives color). */
 	lobeIndex: number;
+	/** Anatomical region the note is placed in (derived from names, type, tags). */
+	region: AnatomicalRegion;
 	x: number;
 	y: number;
 	z: number;

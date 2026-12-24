@@ -1,11 +1,17 @@
-import { BrainNote, BrainSynapse, LobeInfo, ThemeId } from './types';
+import { ANATOMICAL_REGIONS, AnatomicalRegion, BrainNote, BrainSynapse, LobeInfo, REGION_LABELS, ThemeId } from './types';
 import { Palette, RGB, THEMES, lobeRgb, mixPalette, quad, rgba, trip } from './themes';
-import { CB, CEN, OUT, POC, SYLF, TAU, clamp, distPoly, inPoly, lerp, rng, sulc, surfH } from './brain-geometry';
+import { CB, CEN, OUT, POC, SYLF, TAU, clamp, cortexRegionAt, distPoly, inPoly, lerp, noteDepth, regionPool, rng, sulc, surfH } from './brain-geometry';
 
 const MONO = 'ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace';
 const STOP_POS = [0, .18, .36, .54, .76, 1];
 const NPAL = 97;
-const MAXP = 4600;
+const MAXP = 4900;
+const NREG = ANATOMICAL_REGIONS.length;
+/** Region tag for particles that belong to no lobe (brainstem). */
+const NO_REGION = NREG;
+const HIPPO_IDX = ANATOMICAL_REGIONS.indexOf('hippocampus');
+const HIPPO_PARTICLES = 260;
+const REGION_EASE_S = .22;
 const CAMD = 3.4;
 const OFFY = -.14;
 export const RAIL_WIDTH = 272;
@@ -42,7 +48,7 @@ export class BrainRenderer {
 
 	/* particles */
 	private PX = new Float32Array(MAXP); private PY = new Float32Array(MAXP); private PZ = new Float32Array(MAXP);
-	private PP = new Uint8Array(MAXP); private PS = new Float32Array(MAXP); private PPH = new Float32Array(MAXP); private PB = new Float32Array(MAXP);
+	private PP = new Uint8Array(MAXP); private PS = new Float32Array(MAXP); private PPH = new Float32Array(MAXP); private PB = new Float32Array(MAXP); private PR = new Uint8Array(MAXP);
 	private NP = 0;
 	private stars: Array<{ x: number; y: number; r: number; a: number; ph: number; sp: number; plus: boolean }> = [];
 
@@ -55,6 +61,20 @@ export class BrainRenderer {
 	private indexByPath = new Map<string, number>();
 	private seenEdges = new Set<string>();
 	private hadData = false;
+	private nodeDepth: number[] = [];
+	private nodeReg: number[] = [];
+	private regTgt = new Uint8Array(NREG);
+
+	/* anatomical hover illumination */
+	private hoverLobe: string | null = null;
+	private lobeRegionCache = new Map<string, Set<number>>();
+	private mouse: { x: number; y: number } | null = null;
+	private hitRegion = -1;
+	/** Eased 0..1 progress per region (and for the global dim of the others); smoothstepped when applied. */
+	private regP = new Float32Array(NREG); private dimP = 0;
+	private regE = new Float32Array(NREG + 1); private dimE = 0;
+	private capText = ''; private capP = 0;
+	private regMult = new Float32Array(NREG + 1);
 
 	/* view state */
 	private focus: BrainNote | null = null;
@@ -131,6 +151,9 @@ export class BrainRenderer {
 		this.scr = notes.map((n, i) => ({ i, n, sx: 0, sy: 0, z: 0, k: 1, a: 0, isF: false, isH: false }));
 		this.hadData = true;
 		this.hover = null;
+		this.lobeRegionCache.clear();
+		this.nodeDepth = notes.map(n => noteDepth(n.region, n.x, n.y, n.z));
+		this.nodeReg = notes.map(n => ANATOMICAL_REGIONS.indexOf(n.region));
 		this.nodeSpriteVer = -1;
 		this.setLobeColorsVars();
 		// keep focus when possible, otherwise start at the best-connected note
@@ -169,6 +192,9 @@ export class BrainRenderer {
 	setFilter(lobe: string | null, query: string): void {
 		this.lobeFilter = lobe; this.query = query.trim().toLowerCase();
 	}
+
+	/** Highlight the anatomical regions where a lobe's notes live (rail pill hover); null restores the full-brain glow. */
+	setHoverLobe(lobe: string | null): void { this.hoverLobe = lobe; }
 
 	setRailOpen(open: boolean): void { this.S.railOn = open; this.resize(); }
 
@@ -270,11 +296,11 @@ export class BrainRenderer {
 
 	/* ---------------- particles ---------------- */
 
-	private addP(rand: () => number, x: number, y: number, z: number, pal: number, size: number, br: number): void {
+	private addP(rand: () => number, x: number, y: number, z: number, pal: number, size: number, br: number, reg: number): void {
 		if (this.NP >= MAXP) return;
 		const n = this.NP;
 		if (pal < 64 && (Math.imul(n, 2654435761) >>> 0) % 29 === 0) pal = 96;
-		this.PX[n] = x; this.PY[n] = y; this.PZ[n] = z; this.PP[n] = pal; this.PS[n] = size; this.PB[n] = br; this.PPH[n] = rand() * TAU;
+		this.PX[n] = x; this.PY[n] = y; this.PZ[n] = z; this.PP[n] = pal; this.PS[n] = size; this.PB[n] = br; this.PR[n] = reg; this.PPH[n] = rand() * TAU;
 		this.NP++;
 	}
 
@@ -303,14 +329,14 @@ export class BrainRenderer {
 				br += ag < .25 ? .15 : 0;
 			}
 			if (d < .035) br = Math.min(1, br + .25);
-			this.addP(rand, x, y, z, palCx(x, y), 1.5 + rand() * 1.7 + (rand() < .03 ? 2 : 0), Math.min(1, br));
+			this.addP(rand, x, y, z, palCx(x, y), 1.5 + rand() * 1.7 + (rand() < .03 ? 2 : 0), Math.min(1, br), ANATOMICAL_REGIONS.indexOf(cortexRegionAt(x, y, z)));
 			c++;
 		}
 		// silhouette rim (420)
 		for (let i = 0; i < 420; i++) {
 			const k = Math.floor(rand() * OUT.length), p = OUT[k];
 			const side = rand() < .5 ? 1 : -1;
-			this.addP(rand, p[0], p[1], side * (.03 + rand() * .07), palCx(p[0], p[1]), 1.4 + rand() * 1.4, .85 + rand() * .15);
+			{ const z = side * (.03 + rand() * .07); this.addP(rand, p[0], p[1], z, palCx(p[0], p[1]), 1.4 + rand() * 1.4, .85 + rand() * .15, ANATOMICAL_REGIONS.indexOf(cortexRegionAt(p[0], p[1], z))); }
 		}
 		// cerebellum (620)
 		c = 0;
@@ -323,14 +349,22 @@ export class BrainRenderer {
 			if (shell && Math.sin(60 * wy + 1.6 * Math.sin(7 * wx + 3 * wz)) < -.2) continue;
 			if (shell && wy > -.36 && inPoly(wx, wy, OUT)) { if (rand() < .7) continue; }
 			const t = clamp((wx - (CB.cx - CB.a)) / (2 * CB.a), 0, 1);
-			this.addP(rand, wx, wy, wz, 64 + Math.round(clamp(t + (rand() - .5) * .15, 0, 1) * 23), 1.3 + rand() * 1.4, shell ? .6 + rand() * .4 : .4);
+			this.addP(rand, wx, wy, wz, 64 + Math.round(clamp(t + (rand() - .5) * .15, 0, 1) * 23), 1.3 + rand() * 1.4, shell ? .6 + rand() * .4 : .4, ANATOMICAL_REGIONS.indexOf('cerebellum'));
 			c++;
 		}
 		// brainstem (190)
 		for (let i = 0; i < 190; i++) {
 			const t = rand(), a = rand() * TAU, r = .085 * (1 - .3 * t);
 			const ax = -.10 - .17 * t - .02 * Math.sin(Math.PI * t), ay = -.38 - .62 * t;
-			this.addP(rand, ax + Math.cos(a) * r * .9, ay, Math.sin(a) * r, 88 + Math.min(7, Math.floor(t * 8)), 1.3 + rand() * 1.2, .45 + rand() * .4);
+			this.addP(rand, ax + Math.cos(a) * r * .9, ay, Math.sin(a) * r, 88 + Math.min(7, Math.floor(t * 8)), 1.3 + rand() * 1.2, .45 + rand() * .4, NO_REGION);
+		}
+		// hippocampus: a faint deep core in both hemispheres, so the innermost region can light up too
+		{
+			const hp = regionPool('hippocampus'), hn = hp.pts.length / 3, hi = ANATOMICAL_REGIONS.indexOf('hippocampus');
+			for (let i = 0; i < HIPPO_PARTICLES && hn > 0; i++) {
+				const k = Math.floor(rand() * hn) * 3, x = hp.pts[k], y = hp.pts[k + 1], z = hp.pts[k + 2];
+				this.addP(rand, x, y, z, palCx(x, y), 1.3 + rand() * 1.3, .4 + rand() * .3, hi);
+			}
 		}
 		for (let i = 0; i < 110; i++) this.stars.push({ x: rand(), y: rand(), r: .5 + rand() * 1.1, a: .15 + rand() * .4, ph: rand() * TAU, sp: .4 + rand() * 1.2, plus: rand() < .06 });
 	}
@@ -410,6 +444,7 @@ export class BrainRenderer {
 				S.yaw += dx * .0075; S.pitch = clamp(S.pitch + dy * .005, -.9, .9);
 				S.yawV = dx * .0075; S.pitchV = dy * .005; S.lastInput = performance.now();
 			}
+			this.mouse = { x: mx, y: my };
 			this.hover = this.pick(mx, my);
 			cv.toggleClass('cb-hover', !!this.hover && !S.dragging);
 		});
@@ -420,12 +455,59 @@ export class BrainRenderer {
 			ptr = null; S.dragging = false; S.lastInput = performance.now(); cv.removeClass('cb-drag');
 		});
 		this.listen(cv, 'pointercancel', () => { ptr = null; S.dragging = false; cv.removeClass('cb-drag'); });
-		this.listen(cv, 'pointerleave', () => { this.hover = null; });
+		this.listen(cv, 'pointerleave', () => { this.hover = null; this.mouse = null; this.hitRegion = -1; });
 		this.listen(cv, 'dblclick', e => {
 			const r = cv.getBoundingClientRect(), n = this.pick(e.clientX - r.left, e.clientY - r.top);
 			if (n) { this.focusNote(n, true); this.cb.onOpen(n); }
 		});
 		this.listen(cv, 'wheel', e => { e.preventDefault(); S.zoomT = clamp(S.zoomT * Math.exp(-e.deltaY * .0012), .6, 2.6); S.lastInput = performance.now(); }, { passive: false });
+	}
+
+	/* ---------------- anatomical illumination ---------------- */
+
+	private lobeRegions(lobe: string): Set<number> {
+		let set = this.lobeRegionCache.get(lobe);
+		if (!set) {
+			set = new Set<number>();
+			for (const n of this.notes) if (n.lobe === lobe) set.add(ANATOMICAL_REGIONS.indexOf(n.region));
+			this.lobeRegionCache.set(lobe, set);
+		}
+		return set;
+	}
+
+	/** Ease per-region intensity (~220 ms, smoothstepped) toward the hovered region(s); the rest dims gently. */
+	private updateRegions(dt: number): void {
+		const tg = this.regTgt; tg.fill(0);
+		let any = false;
+		if (this.hoverLobe !== null) this.lobeRegions(this.hoverLobe).forEach(r => { if (r >= 0) { tg[r] = 1; any = true; } });
+		else if (this.hover) { const r = ANATOMICAL_REGIONS.indexOf(this.hover.region); if (r >= 0) { tg[r] = 1; any = true; } }
+		else if (this.hitRegion >= 0 && this.hitRegion < NREG) { tg[this.hitRegion] = 1; any = true; }
+		const step = dt / REGION_EASE_S, ease = (v: number) => v * v * (3 - 2 * v);
+		const move = (v: number, t: number) => v + clamp(t - v, -step, step);
+		let names = '';
+		for (let r = 0; r < NREG; r++) {
+			this.regP[r] = move(this.regP[r], tg[r]);
+			this.regE[r] = ease(this.regP[r]);
+			if (tg[r]) names += (names ? ' \u00B7 ' : '') + REGION_LABELS[ANATOMICAL_REGIONS[r]].toUpperCase();
+		}
+		this.dimP = move(this.dimP, any ? 1 : 0); this.dimE = ease(this.dimP);
+		if (any) this.capText = names;
+		this.capP = move(this.capP, any ? 1 : 0);
+	}
+
+	/** Subtle micro-caption naming the illuminated region(s); drawn on the canvas so the layout never changes. */
+	private drawCaption(): void {
+		if (this.capP < .01 || !this.capText) return;
+		const ctx = this.ctx, P = this.P, a = this.capP * this.capP * (3 - 2 * this.capP);
+		const txt = this.capText.split('').join('\u200A');
+		ctx.save();
+		ctx.font = `9.5px ${MONO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+		const w = ctx.measureText(txt).width, x = this.CX, y = this.Hh - 31;
+		ctx.globalAlpha = a;
+		ctx.fillStyle = rgba(P.deep, .72); ctx.fillRect(x - w / 2 - 10, y - 9, w + 20, 18);
+		ctx.strokeStyle = rgba(P.acc2, .32); ctx.lineWidth = 1; ctx.strokeRect(x - w / 2 - 9.5, y - 8.5, w + 19, 17);
+		ctx.fillStyle = rgba(P.acc2, .95); ctx.fillText(txt, x, y);
+		ctx.restore();
 	}
 
 	/* ---------------- render ---------------- */
@@ -472,6 +554,7 @@ export class BrainRenderer {
 		S.sway += ((idle ? 1 : 0) - S.sway) * .02;
 		S.zoom += (S.zoomT - S.zoom) * .12;
 		this.setM(S.yaw + Math.sin(this.T * .14) * .34 * S.sway, S.pitch);
+		this.updateRegions(dt);
 		S.ring += dt * .05;
 
 		const { W, Hh, dpr, CX, CY, RXo, RRo, T } = this;
@@ -492,16 +575,33 @@ export class BrainRenderer {
 		// particles
 		ctx.globalCompositeOperation = 'lighter';
 		const zk = S.zoom, UNIT = this.UNIT;
+		const regE = this.regE, dimE = this.dimE;
+		const mult = this.regMult;
+		for (let r = 0; r <= NREG; r++) mult[r] = 1 + .8 * regE[r] - .42 * dimE * (1 - regE[r]);
+		// hover hit test: with no node and no rail pill under the cursor, the front-most particle near the pointer names the lobe
+		const hitOn = !!this.mouse && !this.hover && this.hoverLobe === null && !S.dragging;
+		const mx = this.mouse?.x ?? 0, my = this.mouse?.y ?? 0, hr = 24 * Math.sqrt(zk), hr2 = hr * hr, hh2 = (hr * .5) * (hr * .5);
+		let hs = 1e9, hReg = -1, hipD = 1e9;
 		for (let i = 0; i < this.NP; i++) {
 			this.proj(this.PX[i], this.PY[i], this.PZ[i], tmp);
+			const reg = this.PR[i];
+			if (hitOn && reg !== NO_REGION) {
+				const dx = tmp.sx - mx, dy = tmp.sy - my, d2 = dx * dx + dy * dy;
+				if (d2 < hr2) {
+					const sc = Math.sqrt(d2) - tmp.z * 28;
+					if (sc < hs) { hs = sc; hReg = reg; }
+					if (reg === HIPPO_IDX && d2 < hh2 && d2 < hipD) hipD = d2;
+				}
+			}
 			const depth = clamp((tmp.z + .55) / 1.1, 0, 1);
-			let a = (.18 + .62 * depth) * this.PB[i] * (.78 + .22 * Math.sin(T * 1.6 + this.PPH[i]));
-			let sz = this.PS[i] * 2.5 * (tmp.k / UNIT) * Math.sqrt(zk) * (.7 + .5 * depth);
+			let a = (.18 + .62 * depth) * this.PB[i] * (.78 + .22 * Math.sin(T * 1.6 + this.PPH[i])) * mult[reg];
+			let sz = this.PS[i] * 2.5 * (tmp.k / UNIT) * Math.sqrt(zk) * (.7 + .5 * depth) * (1 + .2 * regE[reg]);
 			if (syncP > 0) { const b = Math.exp(-Math.pow((tmp.sx - scanX) / 38, 2)); a += b * .7; sz *= 1 + b * .9; }
 			if (a < .02) continue;
 			ctx.globalAlpha = a > 1 ? 1 : a;
 			ctx.drawImage(this.sprites[this.PP[i]], tmp.sx - sz / 2, tmp.sy - sz / 2, sz, sz);
 		}
+		this.hitRegion = !hitOn ? -1 : hipD < 1e9 ? HIPPO_IDX : hReg;
 		ctx.globalAlpha = 1;
 
 		// nodes projected
@@ -557,10 +657,14 @@ export class BrainRenderer {
 			const s = order[oi], n = s.n, vis = this.visible(n);
 			const face = clamp((s.z + .45) / .9, 0, 1);
 			let a = (.35 + .65 * face) * (vis ? 1 : .16);
+			// interior notes read slightly dimmer and smaller than surface ones, but stay clearly visible
+			const dp = this.nodeDepth[s.i] ?? 1;
+			a *= .8 + .2 * dp;
 			const born = this.bornAt[s.i] ?? -99;
 			const pop = clamp((now - born) / 900, 0, 1); if (pop < 1) a *= pop;
 			const isF = n === F, isH = n === this.hover;
-			const rad = (isF ? 24 : 15) * Math.sqrt(S.zoom) * (.8 + .3 * face) * (pop < 1 ? 1 + (1 - pop) * 1.5 : 1);
+			if (!isF && !isH) { const e = this.regE[this.nodeReg[s.i]] ?? 0; a *= 1 + .5 * e - .3 * this.dimE * (1 - e); }
+			const rad = (isF ? 24 : 15) * Math.sqrt(S.zoom) * (.8 + .3 * face) * (.9 + .1 * dp) * (pop < 1 ? 1 + (1 - pop) * 1.5 : 1);
 			ctx.globalAlpha = a > 1 ? 1 : a;
 			ctx.drawImage(this.nodeSprites[n.lobeIndex], s.sx - rad, s.sy - rad, rad * 2, rad * 2);
 			s.a = a; s.isF = isF; s.isH = isH;
@@ -609,6 +713,8 @@ export class BrainRenderer {
 				break;
 			}
 		}
+
+		this.drawCaption();
 
 		// sync scan line
 		if (syncP > 0) {
